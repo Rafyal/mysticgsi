@@ -1,0 +1,95 @@
+name: Build MysticGSI
+
+on:
+  workflow_dispatch:
+    inputs:
+      gsi_name:
+        description: "Output name (e.g. coloros16)"
+        required: true
+        default: "mygsi"
+      firmware_url:
+        description: "Direct download URL to stock firmware"
+        required: true
+      rom_type:
+        description: "ROM type (--type, default: auto)"
+        required: false
+        default: "auto"
+      erofs_format:
+        description: "Filesystem format (ext4 is safest for older kernels; erofs is smaller)"
+        type: choice
+        required: false
+        default: "ext4"
+        options:
+          - ext4
+          - lz4
+          - lz4hc
+          - lzma
+      compress:
+        description: "Also produce a compressed .zip"
+        type: boolean
+        required: false
+        default: true
+      adb_insecure:
+        description: "Disable ADB authentication for debugging"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Strip down runner & free disk space
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 512
+          swap-size-mb: 4096
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+
+      - name: Check free disk space
+        run: df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MysticGSI host environment
+        run: |
+          chmod +x setup_host.py
+          ./setup_host.py
+
+      - name: Build GSI
+        run: |
+          ARGS=("${{ inputs.gsi_name }}" "${{ inputs.firmware_url }}" --type "${{ inputs.rom_type }}")
+          if [ "${{ inputs.erofs_format }}" != "ext4" ]; then
+            ARGS+=(--format "${{ inputs.erofs_format }}")
+          fi
+          if [ "${{ inputs.compress }}" = "true" ]; then
+            ARGS+=(--compress)
+          fi
+          if [ "${{ inputs.adb_insecure }}" = "true" ]; then
+            ARGS+=(--adb-insecure)
+          fi
+          .venv/bin/python cli.py build "${ARGS[@]}"
+
+      - name: Clean temporary files & list output
+        run: |
+          rm -rf tmp
+          find out -type f -exec ls -lh {} +
+
+      - name: Upload output to GoFile
+        run: |
+          SERVER=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+          echo "Using GoFile server: $SERVER"
+          find out -type f | while IFS= read -r FILE; do
+            echo "Uploading $FILE..."
+            RESP=$(curl -s -F "file=@${FILE}" "https://${SERVER}.gofile.io/contents/uploadfile")
+            echo "$RESP" | jq .
+            LINK=$(echo "$RESP" | jq -r '.data.downloadPage // empty')
+            if [ -n "$LINK" ]; then
+              echo "Download link for $FILE: $LINK" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
