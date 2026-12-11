@@ -34,6 +34,14 @@ on:
         type: boolean
         required: false
         default: false
+      upload_gofile:
+        description: "Also upload to GoFile (ephemeral)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -84,16 +92,49 @@ jobs:
           find out -type f -exec ls -lh {} +
           find out -type f -name 'output.txt' -exec cat {} + >> "$GITHUB_STEP_SUMMARY" || true
 
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.gsi_name }}-${{ github.run_id }}"
+          NOTES_FILE=$(find out -type f -name 'output.txt' | head -n1)
+          mkdir -p release_assets
+
+          while IFS= read -r FILE; do
+            SIZE=$(stat -c%s "$FILE")
+            BASENAME=$(basename "$FILE")
+            if [ "$SIZE" -gt 2000000000 ]; then
+              echo "Splitting $BASENAME ($SIZE bytes) into 1900M parts..."
+              split -b 1900M -d -a 2 "$FILE" "release_assets/${BASENAME}.part."
+              rm -f "$FILE"
+            else
+              mv "$FILE" "release_assets/${BASENAME}"
+            fi
+          done < <(find out -type f ! -name 'output.txt')
+
+          gh release create "$TAG" release_assets/* \
+            --title "${{ inputs.gsi_name }} (${{ github.run_id }})" \
+            ${NOTES_FILE:+--notes-file "$NOTES_FILE"}
+
+          echo "### Direct Download Links" >> "$GITHUB_STEP_SUMMARY"
+          for ASSET in release_assets/*; do
+            NAME=$(basename "$ASSET")
+            URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${NAME}"
+            echo "Direct URL: $URL"
+            echo "- **$NAME**: $URL" >> "$GITHUB_STEP_SUMMARY"
+          done
+
       - name: Upload output to GoFile
+        if: ${{ inputs.upload_gofile }}
         run: |
           SERVER=$(curl -fsSL https://api.gofile.io/servers | jq -r '.data.servers[0].name')
           echo "Using GoFile server: $SERVER"
-          find out -type f ! -name 'output.txt' | while IFS= read -r FILE; do
+          find release_assets -type f | while IFS= read -r FILE; do
             echo "Uploading $FILE..."
             RESP=$(curl -fsSL -F "file=@${FILE}" "https://${SERVER}.gofile.io/contents/uploadfile")
             echo "$RESP" | jq .
             LINK=$(echo "$RESP" | jq -r '.data.downloadPage // empty')
             if [ -n "$LINK" ]; then
-              echo "- **$FILE**: $LINK" >> "$GITHUB_STEP_SUMMARY"
+              echo "- **GoFile ($FILE)**: $LINK" >> "$GITHUB_STEP_SUMMARY"
             fi
           done
