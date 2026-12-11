@@ -78,18 +78,22 @@ jobs:
       - name: Clean temporary files & list output
         run: |
           rm -rf tmp
+          if [ "${{ inputs.compress }}" = "true" ]; then
+            find out -type f -name '*.img' -delete
+          fi
           find out -type f -exec ls -lh {} +
+          find out -type f -name 'output.txt' -exec cat {} + >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload output to GoFile
         run: |
-          SERVER=$(curl -s https://api.gofile.io/servers | jq -r '.data.servers[0].name')
+          SERVER=$(curl -fsSL https://api.gofile.io/servers | jq -r '.data.servers[0].name')
           echo "Using GoFile server: $SERVER"
-          find out -type f | while IFS= read -r FILE; do
+          find out -type f ! -name 'output.txt' | while IFS= read -r FILE; do
             echo "Uploading $FILE..."
-            RESP=$(curl -s -F "file=@${FILE}" "https://${SERVER}.gofile.io/contents/uploadfile")
+            RESP=$(curl -fsSL -F "file=@${FILE}" "https://${SERVER}.gofile.io/contents/uploadfile")
             echo "$RESP" | jq .
             LINK=$(echo "$RESP" | jq -r '.data.downloadPage // empty')
             if [ -n "$LINK" ]; then
-              echo "Download link for $FILE: $LINK" >> "$GITHUB_STEP_SUMMARY"
+              echo "- **$FILE**: $LINK" >> "$GITHUB_STEP_SUMMARY"
             fi
           done
